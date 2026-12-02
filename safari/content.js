@@ -14,6 +14,7 @@
   let unmountSelectionLoading;
   let explanationRequestId = 0;
   let selectionExplanation = { status: "idle", text: "", error: "" };
+  let selectionFollowUp = { history: [], draft: "", status: "idle", error: "" };
   let nuanceRequestId = 0;
   let selectionNuance = { status: "idle", text: "", error: "" };
   let selectionReplacement = { target: null, applied: false, busy: false, message: "", appliedText: "" };
@@ -206,6 +207,7 @@
         ++selectionRequestId;
         ++explanationRequestId;
         selectionExplanation = { status: "idle", text: "", error: "" };
+        selectionFollowUp = { history: [], draft: "", status: "idle", error: "" };
         ++nuanceRequestId;
         selectionNuance = { status: "idle", text: "", error: "" };
         selectionView = "explanation";
@@ -261,6 +263,7 @@
     const requestId = ++selectionRequestId;
     ++explanationRequestId;
     selectionExplanation = { status: "idle", text: "", error: "" };
+    selectionFollowUp = { history: [], draft: "", status: "idle", error: "" };
     ++nuanceRequestId;
     selectionNuance = { status: "idle", text: "", error: "" };
     showSelectionBar({ status: "loading", sourceText: text, direction });
@@ -308,6 +311,44 @@
     }
     if (requestId === explanationRequestId && selectionId === selectionRequestId && selectionState) {
       showSelectionBar(selectionState);
+    }
+  }
+
+  async function askExplanation() {
+    if (!selectionState || selectionExplanation.status !== "success" || selectionActionPending()) return;
+    const state = selectionFollowUp;
+    const question = state.draft.trim();
+    if (!question) return;
+    state.status = "loading";
+    state.error = "";
+    showSelectionBar(selectionState);
+    const scrollToLatest = () => {
+      if (selectionView !== "explanation") return;
+      const body = selectionContainer?.shadowRoot.querySelector(".sarashina-body");
+      if (body) body.scrollTop = body.scrollHeight;
+    };
+    scrollToLatest();
+    try {
+      const response = await ext.runtime.sendMessage({
+        action: "ask_explanation", text: selectionState.sourceText,
+        ...(selectionState.status === "success" ? { translatedText: selectionState.translatedText } : {}),
+        explanationText: selectionExplanation.text, history: state.history, question
+      });
+      if (state !== selectionFollowUp || !selectionState) return;
+      if (!response?.success || typeof response.data?.answerText !== "string" || !response.data.answerText.trim()) {
+        throw new Error(response?.error || "回答を取得できませんでした。もう一度送信してください。");
+      }
+      state.history.push({ role: "user", content: question }, { role: "assistant", content: response.data.answerText });
+      state.draft = "";
+      state.status = "idle";
+    } catch (error) {
+      if (state !== selectionFollowUp || !selectionState) return;
+      state.status = "error";
+      state.error = error.message || "追加質問の送信に失敗しました。";
+    }
+    if (state === selectionFollowUp && selectionState) {
+      showSelectionBar(selectionState);
+      scrollToLatest();
     }
   }
 
@@ -498,6 +539,16 @@
       const wrapper = document.createElement("div");
       wrapper.id = "sarashina-selection-wrapper";
       wrapper.onclick = onSelectionAction;
+      wrapper.oninput = event => {
+        if (!event.isTrusted || event.target.dataset.action !== "follow-up-input") return;
+        selectionFollowUp.draft = event.target.value;
+        const submit = wrapper.querySelector('[data-action="send-follow-up"]');
+        if (submit) submit.disabled = selectionActionPending() || !selectionFollowUp.draft.trim();
+      };
+      wrapper.onsubmit = event => {
+        event.preventDefault();
+        if (event.isTrusted) void askExplanation();
+      };
       shadow.append(wrapper);
       if (feedback) feedback.placeBar(selectionContainer);
       else document.documentElement.appendChild(selectionContainer);
@@ -530,6 +581,7 @@
   function removeSelectionBar() {
     ++explanationRequestId;
     selectionExplanation = { status: "idle", text: "", error: "" };
+    selectionFollowUp = { history: [], draft: "", status: "idle", error: "" };
     ++nuanceRequestId;
     selectionNuance = { status: "idle", text: "", error: "" };
     releaseSelectionTarget();
@@ -557,7 +609,8 @@
 
   function selectionActionPending() {
     return selectionState.status === "loading" || selectionReplacement.busy
-      || selectionExplanation.status === "loading" || selectionNuance.status === "loading";
+      || selectionExplanation.status === "loading" || selectionNuance.status === "loading"
+      || selectionFollowUp.status === "loading";
   }
 
   function renderSelectionBar(data) {
@@ -595,7 +648,8 @@
             <option value="auto" ${data.direction === "auto" ? "selected" : ""}>自動判定</option>
             <option value="en_to_ja" ${data.direction === "en_to_ja" ? "selected" : ""}>英語 → 日本語</option>
             <option value="ja_to_en" ${data.direction === "ja_to_en" ? "selected" : ""}>日本語 → 英語</option>
-            ${data.direction === "multilingual_to_ja" ? '<option value="multilingual_to_ja" selected>多言語 → 日本語</option>' : ""}
+            <option value="multilingual_to_ja" ${data.direction === "multilingual_to_ja" ? "selected" : ""}>多言語 → 日本語</option>
+            <option value="multilingual_to_en" ${data.direction === "multilingual_to_en" ? "selected" : ""}>多言語 → 英語</option>
           </select>
           <button type="button" data-action="retranslate" ${busy ? "disabled" : ""}>${data.status === "idle" ? "翻訳" : "再翻訳"}</button>
         </div>
@@ -610,6 +664,22 @@
         content = failure(detail.error, isExplanation ? "retry-explanation" : "retry-nuance");
       } else {
         content = `<div class="sarashina-view-text" role="status">${escapeHtml(detail.text)}</div>`;
+        if (isExplanation) {
+          content += selectionFollowUp.history.map(message => `
+            <div class="sarashina-follow-up-turn">
+              <div class="sarashina-model">${message.role === "user" ? "質問" : "回答"}</div>
+              <div class="sarashina-view-text">${escapeHtml(message.content)}</div>
+            </div>`).join("");
+          content += `
+            ${selectionFollowUp.status === "loading" ? '<p role="status">回答を作成中…</p>' : ""}
+            ${selectionFollowUp.error ? `<p class="sarashina-error-message" role="alert">${escapeHtml(selectionFollowUp.error)}</p>` : ""}
+            <form class="sarashina-follow-up-form">
+              <label for="sarashina-follow-up-input">解説について追加質問</label>
+              <textarea id="sarashina-follow-up-input" data-action="follow-up-input" rows="2"
+                placeholder="気になる点を質問してください" ${busy ? "readonly" : ""}>${escapeHtml(selectionFollowUp.draft)}</textarea>
+              <button type="submit" data-action="send-follow-up" ${busy || !selectionFollowUp.draft.trim() ? "disabled" : ""}>送信</button>
+            </form>`;
+        }
       }
     }
 
@@ -723,6 +793,15 @@
       .sarashina-replacement-message { padding: 0 16px 10px; overflow-wrap: anywhere; }
       .sarashina-translated-text, .sarashina-view-text { white-space: pre-wrap; overflow-wrap: anywhere; cursor: text; }
       .sarashina-translated-text { font-size: 16px; line-height: 1.55; }
+      .sarashina-follow-up-turn { margin-top: 12px; padding-top: 8px; border-top: 1px solid #686d73; }
+      .sarashina-follow-up-form { display: grid; gap: 8px; margin-top: 16px; }
+      .sarashina-follow-up-form label { font-size: 13px; font-weight: 600; }
+      .sarashina-follow-up-form textarea {
+        box-sizing: border-box; width: 100%; min-width: 0; resize: vertical;
+        padding: 8px; border: 1px solid #686d73; border-radius: 8px;
+        background: #303338; color: #fff; font: inherit;
+      }
+      .sarashina-follow-up-form button { justify-self: end; }
       .sarashina-error-message {
         margin: 0 0 8px;
         padding: 8px 10px;
@@ -765,7 +844,7 @@
       }
       button:enabled:hover, select:enabled:hover, #sarashina-selection-actions button:enabled:hover { background: #41454a; }
       button:disabled { opacity: .55; cursor: default; }
-      button:focus-visible, select:focus-visible, .sarashina-body:focus-visible {
+      button:focus-visible, select:focus-visible, textarea:focus-visible, .sarashina-body:focus-visible {
         outline: 2px solid #c1e4ff;
         outline-offset: -2px;
       }
@@ -799,7 +878,7 @@
     isPageTranslating = true;
     const requestId = ++pageTranslationRequestId;
 
-    const isMultilingual = direction === "multilingual_to_ja";
+    const isMultilingual = direction === "multilingual_to_ja" || direction === "multilingual_to_en";
     showPageBar("ページを翻訳中", "loading");
 
     const targetNodes = collectTranslatableTextNodes(document.body, direction);
@@ -1029,7 +1108,7 @@
             return;
           }
 
-          if (direction === "multilingual_to_ja") {
+          if (direction === "multilingual_to_ja" || direction === "multilingual_to_en") {
             nodes.push(node);
             return;
           }
@@ -1101,6 +1180,7 @@
               <option value="en_to_ja">英語 → 日本語</option>
               <option value="ja_to_en">日本語 → 英語</option>
               <option value="multilingual_to_ja">多言語 → 日本語</option>
+              <option value="multilingual_to_en">多言語 → 英語</option>
             </select>
             <button type="button" id="sarashina-switch-dir-btn">${status === "error" ? "再試行" : "翻訳実行"}</button>
           `}

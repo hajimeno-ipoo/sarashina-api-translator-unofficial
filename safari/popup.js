@@ -8,6 +8,17 @@ document.addEventListener("DOMContentLoaded", async () => {
   const sourceTextEl = document.getElementById("source-text");
   const textTranslateDirEl = document.getElementById("text-translate-dir");
   const translateBtn = document.getElementById("translate-btn");
+  const explainBtn = document.getElementById("explain-btn");
+  const resultTitle = document.getElementById("result-title");
+  const resultProgressLabel = document.getElementById("result-progress-label");
+  const followUpForm = document.getElementById("follow-up-form");
+  const followUpInput = document.getElementById("follow-up-input");
+  const followUpSubmit = document.getElementById("follow-up-submit");
+  const followUpStatus = document.getElementById("follow-up-status");
+  const followUpError = document.getElementById("follow-up-error");
+  let textBusy = false;
+  let translation = null;
+  let explanation = null;
   const resultGroupEl = document.getElementById("result-group");
   const resultTextEl = document.getElementById("result-text");
   const resultProgress = document.getElementById("result-progress");
@@ -118,63 +129,215 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
   });
 
-  async function performTranslation() {
-    if (translateBtn.disabled) return;
+  function setTextBusy(busy) {
+    textBusy = busy;
+    translateBtn.disabled = explainBtn.disabled = busy;
+    sourceTextEl.readOnly = followUpInput.readOnly = busy;
+    textTranslateDirEl.disabled = busy;
+    followUpSubmit.disabled = busy || !followUpInput.value.trim();
+  }
+
+  function showExplanation() {
+    resultTitle.textContent = "解説";
+    resultTextEl.textContent = [explanation.explanationText, ...explanation.history.map(message =>
+      `${message.role === "user" ? "質問" : "回答"}：\n${message.content}`
+    )].join("\n\n");
+    resultGroupEl.hidden = resultContent.hidden = false;
+    followUpForm.hidden = false;
+  }
+
+  async function performTextTask(action) {
+    if (textBusy) return;
     const text = sourceTextEl.value.trim();
     if (!text) {
-      showError("翻訳するテキストを入力してください。");
+      showError("翻訳・解説するテキストを入力してください。");
       return;
     }
-
     if (text.length > 5000) {
-      showError("Sarashina Translate APIの上限文字数（5,000文字）を超えています。");
+      showError("原文の上限文字数（5,000文字）を超えています。");
       return;
     }
-
     clearError();
+    clearError(followUpError);
+    if (action === "explain" && explanation?.sourceText === text) {
+      showExplanation();
+      return;
+    }
+    if (action === "translate") {
+      translation = explanation = null;
+    }
+    followUpInput.value = "";
+    followUpForm.hidden = true;
     resultGroupEl.hidden = false;
     resultProgress.hidden = false;
     resultContent.hidden = true;
-    translateBtn.disabled = true;
+    resultProgressLabel.textContent = action === "explain" ? "解説を作成中" : "翻訳中";
+    setTextBusy(true);
     const unmountLoading = globalThis.SarashinaFeedback?.mountLoading(
       document.getElementById("result-orb"), { size: 32 }
     );
-
-    const direction = textTranslateDirEl.value;
-
     try {
+      const translatedText = translation?.sourceText === text ? translation.translatedText : undefined;
       const response = await ext.runtime.sendMessage({
-        action: "translate",
-        text: text,
-        direction: direction
+        action, text,
+        ...(action === "translate" ? { direction: textTranslateDirEl.value }
+          : translatedText ? { translatedText } : {})
       });
-
-      if (!response) {
-        throw new Error("拡張機能バックグラウンドから応答がありませんでした。");
+      const answer = action === "explain" ? response?.data?.explanationText : response?.data?.translatedText;
+      if (!response?.success || typeof answer !== "string" || !answer.trim()) {
+        throw new Error(response?.error || "結果を取得できませんでした。もう一度お試しください。");
       }
-
-      if (response.success) {
-        resultTextEl.textContent = response.data.translatedText;
-        resultContent.hidden = false;
+      if (action === "explain") {
+        explanation = { sourceText: text, translatedText, explanationText: answer, history: [] };
+        showExplanation();
       } else {
-        showError(response.error || "翻訳中にエラーが発生しました。");
+        translation = { sourceText: text, translatedText: answer };
+        resultTitle.textContent = "訳文";
+        resultTextEl.textContent = answer;
+        resultContent.hidden = false;
       }
-    } catch (err) {
-      showError(err.message || "予期しないエラーが発生しました。");
+    } catch (error) {
+      showError(error.message || "予期しないエラーが発生しました。");
     } finally {
       unmountLoading?.();
       resultProgress.hidden = true;
       resultGroupEl.hidden = resultContent.hidden;
-      translateBtn.disabled = false;
+      setTextBusy(false);
     }
   }
 
-  translateBtn.addEventListener("click", performTranslation);
+  translateBtn.addEventListener("click", () => { void performTextTask("translate"); });
+  explainBtn.addEventListener("click", () => { void performTextTask("explain"); });
+  sourceTextEl.addEventListener("input", () => {
+    translation = explanation = null;
+    followUpInput.value = "";
+    followUpForm.hidden = resultGroupEl.hidden = true;
+    clearError();
+    clearError(followUpError);
+  });
+  sourceTextEl.addEventListener("keydown", event => {
+    if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+      event.preventDefault();
+      void performTextTask("translate");
+    }
+  });
+  followUpInput.addEventListener("input", () => {
+    followUpSubmit.disabled = textBusy || !followUpInput.value.trim();
+  });
+  followUpForm.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (textBusy || !explanation) return;
+    const question = followUpInput.value.trim();
+    if (!question) return;
+    clearError(followUpError);
+    setTextBusy(true);
+    followUpStatus.hidden = false;
+    try {
+      const response = await ext.runtime.sendMessage({
+        action: "ask_explanation", text: explanation.sourceText,
+        ...(explanation.translatedText ? { translatedText: explanation.translatedText } : {}),
+        explanationText: explanation.explanationText, history: explanation.history, question
+      });
+      if (!response?.success || typeof response.data?.answerText !== "string" || !response.data.answerText.trim()) {
+        throw new Error(response?.error || "回答を取得できませんでした。もう一度送信してください。");
+      }
+      explanation.history.push({ role: "user", content: question }, { role: "assistant", content: response.data.answerText });
+      followUpInput.value = "";
+      showExplanation();
+      resultTextEl.scrollTop = resultTextEl.scrollHeight;
+    } catch (error) {
+      showError(error.message || "追加質問の送信に失敗しました。", followUpError);
+    } finally {
+      followUpStatus.hidden = true;
+      setTextBusy(false);
+    }
+  });
 
-  sourceTextEl.addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-      e.preventDefault();
-      void performTranslation();
+  const chatPanel = document.getElementById("chat-panel");
+  const chatForm = document.getElementById("chat-form");
+  const chatInput = document.getElementById("chat-input");
+  const chatSubmit = document.getElementById("chat-submit");
+  const chatReset = document.getElementById("chat-reset");
+  const chatMessages = document.getElementById("chat-messages");
+  const chatStatus = document.getElementById("chat-status");
+  const chatError = document.getElementById("chat-error");
+  let chatHistory = [];
+  let chatBusy = false;
+
+  function updateChatControls() {
+    chatInput.readOnly = chatBusy;
+    chatSubmit.disabled = chatBusy || !chatInput.value.trim();
+    chatReset.disabled = chatBusy || (!chatHistory.length && !chatInput.value);
+    chatStatus.hidden = !chatBusy;
+  }
+
+  function renderChat(pendingMessage) {
+    chatMessages.replaceChildren();
+    const messages = pendingMessage ? [...chatHistory, { role: "user", content: pendingMessage }] : chatHistory;
+    if (!messages.length) {
+      const empty = document.createElement("p");
+      empty.className = "chat-empty";
+      empty.textContent = "質問や相談を入力してください。";
+      chatMessages.append(empty);
+    }
+    for (const message of messages) {
+      const turn = document.createElement("div");
+      turn.className = "chat-turn";
+      turn.dataset.role = message.role;
+      const speaker = document.createElement("div");
+      speaker.className = "chat-speaker";
+      speaker.textContent = message.role === "user" ? "あなた" : "Sarashina";
+      const text = document.createElement("div");
+      text.className = "chat-text";
+      text.textContent = message.content;
+      turn.append(speaker, text);
+      chatMessages.append(turn);
+    }
+    chatMessages.scrollTop = chatMessages.scrollHeight;
+  }
+
+  chatInput.addEventListener("input", updateChatControls);
+  chatReset.addEventListener("click", () => {
+    if (chatBusy) return;
+    chatHistory = [];
+    chatInput.value = "";
+    clearError(chatError);
+    renderChat();
+    updateChatControls();
+    chatInput.focus();
+  });
+  chatForm.addEventListener("submit", async event => {
+    event.preventDefault();
+    const message = chatInput.value.trim();
+    if (chatBusy || !message) return;
+    clearError(chatError);
+    chatBusy = true;
+    updateChatControls();
+    renderChat(message);
+    const unmountLoading = globalThis.SarashinaFeedback?.mountLoading(
+      document.getElementById("chat-orb"), { size: 32 }
+    );
+    try {
+      const response = await ext.runtime.sendMessage({ action: "chat", message, history: chatHistory });
+      if (!response?.success || typeof response.data?.replyText !== "string" || !response.data.replyText.trim()) {
+        throw new Error(response?.error || "回答を取得できませんでした。もう一度送信してください。");
+      }
+      chatHistory.push({ role: "user", content: message }, { role: "assistant", content: response.data.replyText });
+      chatInput.value = "";
+    } catch (error) {
+      showError(error.message || "メッセージの送信に失敗しました。", chatError);
+    } finally {
+      unmountLoading?.();
+      chatBusy = false;
+      renderChat();
+      updateChatControls();
+      if (!chatPanel.hidden) chatInput.focus({ preventScroll: true });
+    }
+  });
+  chatInput.addEventListener("keydown", event => {
+    if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !event.isComposing) {
+      event.preventDefault();
+      chatForm.requestSubmit();
     }
   });
 

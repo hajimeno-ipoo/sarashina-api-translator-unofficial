@@ -184,7 +184,7 @@
 
     <div class="info-card">
       <strong>💡 Safari Web Extensions 対応</strong><br>
-      Sarashinaの <code>sarashina3-translate</code> API を利用し、Safari 内で快適・高精度な翻訳を利用できます。
+      Sarashinaの <code>sarashina3.2-translate</code> API を利用し、Safari 内で快適・高精度な翻訳を利用できます。
     </div>
 
     <section class="info-card terms-notice" aria-label="Sarashinaの利用上の注意">
@@ -217,16 +217,16 @@
         <label for="api-mode">API モード</label>
         <div class="helper-text">利用するAPIの種類を選択します。通常は「Translate API」をご利用ください。</div>
         <select id="api-mode">
-          <option value="translate" selected>Translate API (推奨: sarashina3-translate 日英・英日特化)</option>
+          <option value="translate" selected>Translate API（sarashina3.2-translate）</option>
           <option value="chat">Chat Completions API (対話モデルによる翻訳)</option>
         </select>
       </div>
 
-      <div id="chat-model-group" class="form-group" style="display: none;">
+      <div id="chat-model-group" class="form-group">
         <label for="chat-model">Chat モデル名</label>
-        <div class="helper-text">Chat Completions API 利用時のモデル（対応モデル: sarashina3-mini / sarashina3-nano）</div>
+        <div class="helper-text">通常チャット・多言語翻訳・Chat Completionsでの翻訳に使用します。解説・訳文のニュアンス・読み付けは、sarashina3.2-mini-thinking を使用します。</div>
         <select id="chat-model">
-          <option value="sarashina3-mini" selected>sarashina3-mini (標準対話モデル)</option>
+          <option value="sarashina3.2-mini-thinking" selected>sarashina3.2-mini-thinking (標準)</option>
           <option value="sarashina3-nano">sarashina3-nano (高速・軽量モデル)</option>
         </select>
       </div>

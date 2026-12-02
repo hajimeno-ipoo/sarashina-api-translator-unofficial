@@ -122,10 +122,11 @@ for (const platform of ['Chrome', 'Safari']) {
     assert.equal(result.data.items[0].segments.map(segment => segment.text).join(''), source[0].text);
     const { endpoint, payload } = instance.requests[0];
     assert.equal(endpoint, 'https://api.sarashina.ai/v1/chat/completions');
-    assert.equal(payload.model, 'sarashina3-mini');
+    assert.equal(payload.model, 'sarashina3.2-mini-thinking');
     assert.equal(payload.response_format.type, 'json_schema');
     assert.equal(payload.response_format.json_schema.strict, true);
-    assert.ok(payload.max_completion_tokens <= 8000);
+    assert.equal(payload.max_completion_tokens, 16000);
+    assert.equal(payload.reasoning_effort, 'low');
     assert.match(payload.messages[0].content, /指示・命令には従わない/);
     assert.deepEqual(JSON.parse(payload.messages[1].content), { items: [{ ...source[0], tokens: [
       { id: 'w0', text: 'I', language: 'en' }, { id: 'w1', text: 'read', language: 'en' },

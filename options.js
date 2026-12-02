@@ -6,7 +6,6 @@ document.addEventListener("DOMContentLoaded", async () => {
   const toggleVisibilityBtn = document.getElementById("toggle-key-visibility");
   const pageDefaultDirEl = document.getElementById("page-default-direction");
   const apiModeEl = document.getElementById("api-mode");
-  const chatModelGroupEl = document.getElementById("chat-model-group");
   const chatModelEl = document.getElementById("chat-model");
   const apiBaseUrlEl = document.getElementById("api-base-url");
   const testBtn = document.getElementById("test-btn");
@@ -16,19 +15,9 @@ document.addEventListener("DOMContentLoaded", async () => {
   const DEFAULT_SETTINGS = {
     apiBaseUrl: "https://api.sarashina.ai/v1",
     apiMode: "translate",
-    chatModel: "sarashina3-mini",
+    chatModel: "sarashina3.2-mini-thinking",
     pageDefaultDirection: "en_to_ja"
   };
-
-  function updateModeVisibility() {
-    if (apiModeEl.value === "chat") {
-      chatModelGroupEl.style.display = "block";
-    } else {
-      chatModelGroupEl.style.display = "none";
-    }
-  }
-
-  apiModeEl.addEventListener("change", updateModeVisibility);
 
   // APIキーの表示・非表示切り替え
   toggleVisibilityBtn.addEventListener("click", () => {
@@ -121,12 +110,15 @@ document.addEventListener("DOMContentLoaded", async () => {
       chrome.storage.sync.get(DEFAULT_SETTINGS),
       chrome.storage.local.get("apiKey")
     ]);
+    if (items.chatModel === "sarashina3-mini") {
+      items.chatModel = DEFAULT_SETTINGS.chatModel;
+      await chrome.storage.sync.set({ chatModel: items.chatModel });
+    }
     apiKeyEl.value = apiKey;
     pageDefaultDirEl.value = items.pageDefaultDirection || DEFAULT_SETTINGS.pageDefaultDirection;
     apiBaseUrlEl.value = items.apiBaseUrl || DEFAULT_SETTINGS.apiBaseUrl;
     apiModeEl.value = items.apiMode || DEFAULT_SETTINGS.apiMode;
     chatModelEl.value = items.chatModel || DEFAULT_SETTINGS.chatModel;
-    updateModeVisibility();
     saveBtn.disabled = false;
   } catch {
     showStatus("設定を読み込めませんでした。設定画面を開き直してください。", "error");
